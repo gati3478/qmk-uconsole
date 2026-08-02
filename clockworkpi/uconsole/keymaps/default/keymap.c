@@ -107,7 +107,7 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
          * JS_2 Y -> Menu
          * JS_3 X -> SysRq */   // formerly JS_0,    JS_1,    JS_2,    JS_3,
         KC_UP,   KC_DOWN, KC_LEFT, KC_RGHT, KC_EXEC, KC_STOP, KC_SYRQ, KC_MENU,
-        KC_LSFT, KC_RSFT, KC_LCTL, KC_RCTL, KC_LALT, MS_BTN1, KC_RALT, MS_BTN2,
+        OSM(MOD_LSFT), KC_RSFT, KC_LCTL, KC_RCTL, KC_LALT, MS_BTN1, KC_RALT, MS_BTN2,
         MS_BTN3, KC_NO,   KC_NO,   KC_NO,   KC_NO,   KC_NO,   KC_NO,   KC_NO,
 
         /* JS_4 Select -> (Keyboard) Select
@@ -343,7 +343,44 @@ void eeconfig_init_user(void) {
   eeconfig_update_user(keyboard_config.raw);
 }
 
+// ── Keyboard-backlight idle step-down ────────────────────────────────────
+// Rationale and measurements are in config.h next to BL_IDLE_MS.
+//
+// ⚠️ backlight_level_noeeprom(), NEVER backlight_level(). This MCU's "EEPROM"
+// is emulated in flash with a finite erase budget; the eeprom-writing variant
+// would burn two writes per put-down/pick-up cycle, forever. Only the user's
+// own Fn+Space (BL_STEP) should persist a level.
+static uint32_t bl_last_activity = 0;
+static bool     bl_is_dimmed     = false;
+static uint8_t  bl_level_before  = 0;
+
+void housekeeping_task_user(void) {
+  if (bl_is_dimmed) return;                       // already stepped down
+  if (get_backlight_level() <= 1) return;         // nothing to step down from
+  if (timer_elapsed32(bl_last_activity) < BL_IDLE_MS) return;
+
+  bl_level_before = get_backlight_level();
+  backlight_level_noeeprom(1);
+  bl_is_dimmed = true;
+}
+
+// Any key restores the level the user actually chose. Called from
+// process_record_user below, so it sees every press including layer keys.
+static void bl_note_activity(void) {
+  bl_last_activity = timer_read32();
+  if (bl_is_dimmed) {
+    backlight_level_noeeprom(bl_level_before);
+    bl_is_dimmed = false;
+  }
+}
+
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+  if (record->event.pressed) {
+    // Before the lock check: a locked keyboard should still wake its own light,
+    // otherwise unlocking happens in the dark.
+    bl_note_activity();
+  }
+
   if (is_locked && keycode != KB_LOCK && keycode != MO(LY1)) {
     return false;
   }
